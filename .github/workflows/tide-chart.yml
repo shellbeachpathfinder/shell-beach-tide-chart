@@ -18,14 +18,14 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install playwright pillow && python -m playwright install --with-deps chromium
-      - name: Capture tide chart only
+      - name: Capture tide summary and chart
         run: |
           python - <<'PY'
           from playwright.sync_api import sync_playwright
           from PIL import Image
           with sync_playwright() as p:
               browser = p.chromium.launch()
-              page = browser.new_page(viewport={"width":1440,"height":1100}, device_scale_factor=2, color_scheme="light", timezone_id="America/Chicago")
+              page = browser.new_page(viewport={"width":1440,"height":1100}, device_scale_factor=2, color_scheme="dark", timezone_id="America/Chicago")
               page.goto("https://www.tidespro.com/us/louisiana/shell-beach-lake-borgne", wait_until="domcontentloaded", timeout=90000)
               heading = page.get_by_role("heading", name="Tide Chart", exact=True)
               heading.wait_for(timeout=60000)
@@ -52,7 +52,21 @@ jobs:
               chart.scroll_into_view_if_needed()
               page.evaluate("document.fonts.ready")
               page.wait_for_timeout(2000)
-              chart.screenshot(path="tidechart.jpg",type="jpeg",quality=95,animations="disabled",timeout=60000)
+              summary=page.get_by_text("Estimated tide height",exact=True).first
+              summary.wait_for(timeout=30000)
+              bounds=page.evaluate("""() => {
+                const find=t=>[...document.querySelectorAll('body *')].find(e=>e.children.length===0 && e.textContent.trim().toLowerCase()===t.toLowerCase() && e.getBoundingClientRect().width>0);
+                const chart=document.querySelector('[data-capture-tide-chart="true"]').getBoundingClientRect();
+                const labels=['Estimated tide height','Next tide','Last tide','Tide Chart'].map(find);
+                if(labels.some(e=>!e)) throw Error('Tide summary labels missing');
+                const boxes=labels.map(e=>e.getBoundingClientRect());
+                const left=Math.max(0,Math.min(chart.left,...boxes.map(b=>b.left))-10);
+                const right=Math.min(document.documentElement.clientWidth,Math.max(chart.right,...boxes.map(b=>b.right))+10);
+                const top=Math.max(0,Math.min(...boxes.map(b=>b.top))+scrollY-10);
+                const bottom=chart.bottom+scrollY+15;
+                return {x:left+scrollX,y:top,width:right-left,height:bottom-top};
+              }""")
+              page.screenshot(path="tidechart.jpg",type="jpeg",quality=95,animations="disabled",clip=bounds,timeout=60000)
               browser.close()
           with Image.open("tidechart.jpg") as im:
               assert im.format == "JPEG" and im.width > 600 and im.height > 250
