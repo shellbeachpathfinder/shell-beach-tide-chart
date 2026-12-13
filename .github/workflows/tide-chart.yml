@@ -1,0 +1,69 @@
+name: TidesPro tide chart JPEG
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '*/5 * * * *'
+permissions:
+  contents: write
+concurrency:
+  group: tide-chart
+  cancel-in-progress: false
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright pillow && python -m playwright install --with-deps chromium
+      - name: Capture tide chart only
+        run: |
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          from PIL import Image
+          with sync_playwright() as p:
+              browser = p.chromium.launch()
+              page = browser.new_page(viewport={"width":1440,"height":1100}, device_scale_factor=2, color_scheme="light", timezone_id="America/Chicago")
+              page.goto("https://www.tidespro.com/us/louisiana/shell-beach-lake-borgne", wait_until="domcontentloaded", timeout=90000)
+              heading = page.get_by_role("heading", name="Tide Chart", exact=True)
+              heading.wait_for(timeout=60000)
+              heading.scroll_into_view_if_needed()
+              page.wait_for_function("""() => {
+                const h = [...document.querySelectorAll('h2,h3')].find(e=>e.textContent.trim()==='Tide Chart');
+                if (!h) return false;
+                const next = [...document.querySelectorAll('h2,h3')].find(e=>e.textContent.includes('tide chart key') || e.textContent.includes('Today’s Tide Times'));
+                const hr = h.getBoundingClientRect();
+                const limit = next ? next.getBoundingClientRect().top : hr.bottom+1200;
+                const candidates = [...document.querySelectorAll('canvas,svg,img')].filter(e=>{
+                  const r=e.getBoundingClientRect();
+                  return r.width>300 && r.height>140 && r.top>=hr.top-20 && r.top<limit;
+                });
+                candidates.sort((a,b)=>b.getBoundingClientRect().width*b.getBoundingClientRect().height-a.getBoundingClientRect().width*a.getBoundingClientRect().height);
+                if (!candidates.length) return false;
+                const e=candidates[0];
+                const parent=e.parentElement, r=e.getBoundingClientRect(), pr=parent.getBoundingClientRect();
+                const target=pr.width<=r.width+100 && pr.height<=r.height+100 ? parent : e;
+                target.setAttribute('data-capture-tide-chart','true');
+                return true;
+              }""", timeout=90000)
+              chart=page.locator('[data-capture-tide-chart="true"]')
+              chart.scroll_into_view_if_needed()
+              page.evaluate("document.fonts.ready")
+              page.wait_for_timeout(2000)
+              chart.screenshot(path="tidechart.jpg",type="jpeg",quality=95,animations="disabled",timeout=60000)
+              browser.close()
+          with Image.open("tidechart.jpg") as im:
+              assert im.format == "JPEG" and im.width > 600 and im.height > 250
+              im.verify()
+          PY
+      - name: Publish chart
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add tidechart.jpg
+          if ! git diff --cached --quiet; then
+            git commit -m "Refresh TidesPro chart JPEG"
+            git push
+          fi
